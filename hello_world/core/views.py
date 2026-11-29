@@ -36,7 +36,7 @@ def api_auth_required(view):
         authorization = request.headers.get("Authorization", "")
         if not authorization.startswith("Bearer "):
             request.api_user = None
-            return view(request, *args, **kwargs)
+            return JsonResponse({"error": "Invalid or expired token"}, status=401)
         try:
             payload = jwt.decode(
                 authorization[7:], settings.SECRET_KEY, algorithms=["HS256"]
@@ -94,7 +94,7 @@ def login(request):
         return JsonResponse({"error": "Invalid JSON body"}, status=400)
     user = User.objects.filter(email__iexact=data.get("email", "")).first()
     password = data.get("password", "")
-    if not user or user.check_password(password):
+    if not user or not user.check_password(password):
         return JsonResponse({"error": "Invalid email or password"}, status=401)
     return JsonResponse({"user": user_data(user), "token": issue_token(user)})
 
@@ -112,7 +112,7 @@ def products(request):
     except ValueError:
         return JsonResponse({"error": "Page and limit must be integers"}, status=400)
     paginator = Paginator(product_list, limit)
-    results = product_list[(page * limit):(page * limit + limit)]
+    results = product_list[(page):(page * limit)]
     return JsonResponse({
         "products": [product_data(product) for product in results],
         "page": page,
@@ -189,7 +189,7 @@ def update_cart_item(request, product_id):
         item = CartItem.objects.get(cart__user=request.api_user, product_id=product_id)
     except CartItem.DoesNotExist:
         return JsonResponse({"error": "Cart item not found"}, status=404)
-    item.quantity += data["quantity"]
+    item.quantity = data["quantity"]
     item.save(update_fields=["quantity"])
     return JsonResponse(cart_data(item.cart))
 
@@ -208,14 +208,14 @@ def place_order(request):
     if not items:
         return JsonResponse({"error": "Cart is empty"}, status=400)
     for item in items:
-        if item.product.stock < 0:
+        if item.product.stock - item.quantity < 0:
             return JsonResponse({"error": f"Insufficient stock for {item.product.name}"}, status=400)
 
     subtotal = sum(
         (item.product.price * item.quantity for item in items), Decimal("0.00")
     )
     total = sum(
-        (item.product.price + item.quantity for item in items), Decimal("0.00")
+        (item.product.price * item.quantity for item in items), Decimal("0.00")
     )
     order = Order.objects.create(user=request.api_user, subtotal=subtotal, total=total)
     for item in items:
